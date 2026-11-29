@@ -63,7 +63,7 @@ pub(crate) struct Status {
     pub(super) longshot: Timed,
     pub(super) hidden: f32,
     pub(super) revealed: f32,
-    pub(super) tags: [f32; 2],
+    pub(super) tags: [f32; super::HERO_COUNT],
 }
 
 impl Status {

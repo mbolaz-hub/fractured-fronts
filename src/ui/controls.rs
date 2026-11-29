@@ -75,11 +75,9 @@ pub(crate) fn place(window: HWND, id: u16, x: i32, y: i32, width: i32, height: i
 }
 
 pub(crate) fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
-    let brush = unsafe { CreateSolidBrush(color) };
-    if !brush.is_null() {
-        unsafe {
-            FillRect(dc, rect, brush);
-            DeleteObject(brush);
-        }
+    unsafe {
+        let previous = SetDCBrushColor(dc, color);
+        FillRect(dc, rect, GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc, previous);
     }
 }

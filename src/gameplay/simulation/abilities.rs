@@ -40,7 +40,7 @@ pub(super) struct Zone {
 
 impl Game {
     fn source_slot(source: usize) -> Option<usize> {
-        (source <= BOT).then_some(source)
+        (source < HERO_COUNT).then_some(source)
     }
 
     fn mark_tag(&mut self, source: usize, target: usize, duration: f32) {
@@ -129,7 +129,7 @@ impl Game {
         self.enemies(source, origin, range)
             .into_iter()
             .filter(|&target| {
-                !self.units[target].status.concealed() && (source != super::PLAYER || self.visible_unit(&self.units[target]))
+                !self.units[target].status.concealed() && self.team_sees(self.units[source].side, self.units[target].position)
                     && self.units[target].position.distance(point) <= 75.
                     && (!hero_only || self.units[target].kind.hero().is_some())
             })
@@ -155,7 +155,7 @@ impl Game {
 
     fn dash_to(&mut self, source: usize, endpoint: Point) {
         let from = self.units[source].position;
-        let endpoint = crate::gameplay::map::clear_segment(from, endpoint);
+        let endpoint = self.arena.clear_segment(from, endpoint);
         self.units[source].position = endpoint;
         self.fx(source, Shape::Dash, from, endpoint, 18., 0.48);
         if source == PLAYER {

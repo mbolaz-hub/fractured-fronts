@@ -1,5 +1,6 @@
 //! Orthographic triangle rasterizer. The depth buffer is shared by the terrain, units and spells.
 use super::{Camera, Point};
+use crate::gameplay::map::Arena;
 use std::cell::RefCell;
 use windows_sys::Win32::Graphics::Gdi::*;
 
@@ -49,6 +50,7 @@ pub(super) fn shade(color: u32, k: f32) -> u32 {
 #[derive(Default)]
 pub(super) struct Mesh {
     fog: Vec<u32>,
+    observers: Vec<crate::gameplay::map::SightCache>,
     pixels: Vec<u32>,
     depth: Vec<f32>,
     width: usize,
@@ -63,6 +65,7 @@ pub(super) struct Mesh {
 }
 
 struct TerrainPatch {
+    arena: Arena,
     camera: Camera,
     view_size: (usize, usize),
     ratio: f32,
@@ -74,7 +77,7 @@ struct TerrainPatch {
 impl TerrainPatch {
     const PAD: i32 = 192;
 
-    fn build(mut camera: Camera, ratio: f32, w: usize, h: usize) -> Self {
+    fn build(arena: Arena, mut camera: Camera, ratio: f32, w: usize, h: usize) -> Self {
         let pad = Self::PAD;
         camera.area.left -= pad;
         camera.area.right += pad;
@@ -87,7 +90,7 @@ impl TerrainPatch {
             pixels: vec![0x222239; stride * rows],
             depth: vec![f32::NEG_INFINITY; stride * rows], ..Mesh::default()
         };
-        super::landscape::terrain(&mut terrain, camera);
+        super::landscape::terrain(&mut terrain, camera, arena);
         // Anchor the fine surface grain to the projected world instead of the screen.
         let (ox, oy, _) = camera.project(Vec3::new(0.,0.,0.));
         let dx = ((camera.area.left as f32-ox)*ratio).round() as i32;
@@ -102,7 +105,7 @@ impl TerrainPatch {
                 *color = c(0)|c(8)|c(16);
             }
         }
-        Self { camera, view_size: (w, h), ratio, stride, pixels: terrain.pixels, depth: terrain.depth }
+        Self { arena, camera, view_size: (w, h), ratio, stride, pixels: terrain.pixels, depth: terrain.depth }
     }
 
     fn crop_for(&self, camera: Camera, ratio: f32, w: usize, h: usize) -> Option<(usize, usize)> {
@@ -127,14 +130,15 @@ pub(super) fn render(dc: HDC, camera: Camera, game: &super::Game, submit: impl F
         m.width = (w as f32 * ratio).round().max(1.) as usize;
         m.height = (h as f32 * ratio).round().max(1.) as usize;
         let (width, height) = (m.width, m.height);
-        let crop = |patch: &TerrainPatch| patch.crop_for(camera, ratio, width, height);
+        let arena = game.arena;
+        let crop = |patch: &TerrainPatch| if patch.arena == arena { patch.crop_for(camera, ratio, width, height) } else { None };
         if m.pending.as_ref().is_some_and(|job| job.is_finished()) {
             if let Ok(next) = m.pending.take().unwrap().join() {
                 if crop(&next).is_some() { m.terrain = Some(next); }
             }
         }
         if m.terrain.as_ref().and_then(crop).is_none() {
-            m.terrain = Some(TerrainPatch::build(camera, ratio, width, height));
+            m.terrain = Some(TerrainPatch::build(arena, camera, ratio, width, height));
         }
         let patch = m.terrain.as_ref().unwrap();
         let (left, top) = crop(patch).unwrap();
@@ -142,7 +146,7 @@ pub(super) fn render(dc: HDC, camera: Camera, game: &super::Game, submit: impl F
         m.crop = (left, top);
         let pad = TerrainPatch::PAD as f32 * ratio;
         if m.pending.is_none() && ((left as f32 - pad).abs().max((top as f32 - pad).abs()) > pad * 0.5) {
-            m.pending = Some(std::thread::spawn(move || TerrainPatch::build(camera, ratio, width, height)));
+            m.pending = Some(std::thread::spawn(move || TerrainPatch::build(arena, camera, ratio, width, height)));
         }
         m.pixels.resize(width * height, 0);
         m.depth.resize(width * height, 0.);
@@ -158,12 +162,22 @@ pub(super) fn render(dc: HDC, camera: Camera, game: &super::Game, submit: impl F
         let cols = width.div_ceil(STEP) + 1;
         let rows = height.div_ceil(STEP) + 1;
         m.fog.resize(cols * rows, 0);
-        for (i, light) in m.fog.iter_mut().enumerate() {
-            let ground = camera.ground(
-                area.left + ((i % cols * STEP) as f32 / ratio).round() as i32,
-                area.top + ((i / cols * STEP) as f32 / ratio).round() as i32,
-            );
-            *light = if game.sees(ground) { 256 } else { 64 };
+        let side = game.units[super::PLAYER].side;
+        let mut count = 0;
+        for unit in game.units.iter().filter(|u| u.side == side && u.alive() && !u.kind.structure()) {
+            if count == m.observers.len() { m.observers.push(Default::default()); }
+            m.observers[count].prepare(game.arena,unit.position);
+            count += 1;
+        }
+        for (row, samples) in m.fog.chunks_exact_mut(cols).enumerate() {
+            let sy = area.top + ((row * STEP) as f32 / ratio).round() as i32;
+            for (col,light) in samples.iter_mut().enumerate() {
+                let sx = area.left + ((col * STEP) as f32 / ratio).round() as i32;
+                let ground = camera.ground(sx,sy);
+                let visible = m.observers[..count].iter_mut().any(|obs|
+                    game.in_sight_range(obs.origin(),ground) && obs.visible(ground));
+                *light = if visible { 256 } else { 64 };
+            }
         }
         for y in 0..height {
             let fy = (y % STEP) as u32;
@@ -209,7 +223,7 @@ pub(super) fn render(dc: HDC, camera: Camera, game: &super::Game, submit: impl F
     })
 }
 impl Mesh {
-    fn screen(&self, v: Vec3) -> Vec3 {
+    pub(super) fn screen(&self, v: Vec3) -> Vec3 {
         let c = self.camera.unwrap();
         let (x, y, depth) = c.project(v);
         Vec3::new(
@@ -231,7 +245,7 @@ impl Mesh {
             b = c;
         }
     }
-    fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u32) {
+    pub(super) fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u32) {
         let x0 = a.x.min(b.x).min(c.x).floor().max(0.) as usize;
         let y0 = a.y.min(b.y).min(c.y).floor().max(0.) as usize;
         let x1 = a.x.max(b.x).max(c.x).ceil().clamp(0., self.width as f32) as usize;

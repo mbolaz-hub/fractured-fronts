@@ -6,7 +6,7 @@ pub(crate) const fn profile(name: &'static str) -> Profile { Profile {
     role: "Strzelec",
     solar: false,
     stats: Stats {
-        health: 174.,
+        health: 500.,
         ad: 100.,
         armor: 14.,
         speed: 148.,

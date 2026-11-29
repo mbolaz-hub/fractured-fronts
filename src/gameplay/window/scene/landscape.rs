@@ -97,12 +97,12 @@ fn noise(a: i32, b: i32) -> f32 {
     ((n ^ (n >> 13)) & 0xffff) as f32 / 65535.
 }
 
-pub(super) fn terrain(m: &mut Mesh, camera: Camera) {
-    use crate::gameplay::map::{CELL, COLS, ROWS, floor};
+pub(super) fn terrain(m: &mut Mesh, camera: Camera, arena: crate::gameplay::map::Arena) {
+    use crate::gameplay::map::{Arena, CELL, COLS, ROWS, PLAN_SCALE};
     tile(m, -4096., -4096., -2., WORLD_WIDTH+8192., WORLD_WIDTH+8192., rgb(52,48,43));
     for row in 0..ROWS {
         for col in 0..COLS {
-            if !floor(col,row) { continue; }
+            if !arena.floor(col,row) { continue; }
             let x=col as f32*CELL;
             let y=row as f32*CELL;
             let p=Point::at(x+CELL/2.,y+CELL/2.);
@@ -113,7 +113,7 @@ pub(super) fn terrain(m: &mut Mesh, camera: Camera) {
             if row%3==0 { tile(m,x,y,0.1,CELL,0.9,shade(slab,0.77)); }
             let stone=shade(rgb(120,109,91),0.96+0.09*noise(col as i32,row as i32));
             for (dx,dy) in [(-1,0),(1,0),(0,-1),(0,1)] {
-                if !floor(col.wrapping_add_signed(dx),row.wrapping_add_signed(dy)) {
+                if !arena.floor(col.wrapping_add_signed(dx),row.wrapping_add_signed(dy)) {
                     let (w,d)=if dx==0 {(CELL+2.,4.)} else {(4.,CELL+2.)};
                     let wall=p+Point::at(dx as f32*(CELL/2.+2.),dy as f32*(CELL/2.+2.));
                     block(m,wall,0.,w,d,14.,stone);
@@ -122,13 +122,21 @@ pub(super) fn terrain(m: &mut Mesh, camera: Camera) {
         }
     }
     // The round chamber in the northeast and the columns in the southern hall.
-    let shrine=Point::at(561.*crate::gameplay::map::PLAN_SCALE,102.*crate::gameplay::map::PLAN_SCALE);
-    ring(m,shrine,43.,0.2,4.,MARK);
-    ring(m,shrine,17.,0.2,3.,STEEL);
-    for x in [302.,320.,338.,355.,373.] {
-        for y in [313.,333.] {
-            let base=Point::at(x*crate::gameplay::map::PLAN_SCALE,y*crate::gameplay::map::PLAN_SCALE);
-            if camera.visible(base,45.) { frustum(m,base,0.,20.,6.,5.,8,0.,PLASTER); }
+    for mirrored in [false,true] {
+        let position = |x: f32,y: f32| {
+            Point::at(if mirrored { WORLD_WIDTH-x*PLAN_SCALE } else { x*PLAN_SCALE }, y*PLAN_SCALE)
+        };
+        if arena == Arena::East {
+            let shrine = position(561.,102.);
+            ring(m,shrine,43.,0.2,4.,MARK);
+            ring(m,shrine,17.,0.2,3.,STEEL);
+        }
+        for x in [302.,320.,338.,355.,373.] {
+            if (x < 320.) != (arena == Arena::West) { continue; }
+            for y in [313.,333.] {
+                let base = position(x,y);
+                if camera.visible(base,45.) { frustum(m,base,0.,20.,6.,5.,8,0.,PLASTER); }
+            }
         }
     }
 }

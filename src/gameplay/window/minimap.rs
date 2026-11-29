@@ -34,34 +34,57 @@ pub(super) fn world_at(area: RECT, mouse: POINT) -> Option<Point> {
                    WORLD_HEIGHT * axis(mouse.y, m.top, m.bottom)))
 }
 
-pub(super) fn draw(dc: HDC, area: RECT, game: &Game) {
-    let m = bounds(area);
+fn draw_floor(dc: HDC, m: RECT, arena: crate::gameplay::map::Arena) {
     art::frame(dc, m, rgb(150,144,119), rgb(34,38,34));
-    use crate::gameplay::map::{CELL, COLS, ROWS, floor};
+    use crate::gameplay::map::{CELL, COLS, ROWS};
     for row in 0..ROWS {
         let mut col=0;
         while col<COLS {
-            if !floor(col,row) { col+=1; continue; }
+            if !arena.floor(col,row) { col+=1; continue; }
             let start=col;
-            while col<COLS && floor(col,row) {col+=1;}
+            while col<COLS && arena.floor(col,row) {col+=1;}
             let a=project(m,Point::at(start as f32*CELL,row as f32*CELL));
             let b=project(m,Point::at(col as f32*CELL,(row+1) as f32*CELL));
             fill(dc,&rect(a.x,a.y,b.x-a.x,b.y-a.y),rgb(161,148,118));
         }
     }
 
+}
+
+thread_local! {
+    static FLOOR_IMAGE: std::cell::RefCell<Option<(crate::gameplay::map::Arena, super::render::Surface)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn draw(dc: HDC, area: RECT, game: &Game) {
+    use windows_sys::Win32::Graphics::Gdi::{BitBlt, SRCCOPY};
+    let m = bounds(area);
+    let (w,h) = (m.right-m.left, m.bottom-m.top);
+    FLOOR_IMAGE.with_borrow_mut(|cache| {
+        if !cache.as_ref().is_some_and(|(arena,image)| *arena == game.arena && image.size == (w,h)) {
+            *cache = super::render::Surface::new(dc,w,h).map(|image| {
+                draw_floor(image.dc,rect(0,0,w,h),game.arena);
+                (game.arena,image)
+            });
+        }
+        if let Some((_,image)) = cache {
+            unsafe { BitBlt(dc,m.left,m.top,w,h,image.dc,0,0,SRCCOPY); }
+        } else {
+            draw_floor(dc,m,game.arena);
+        }
+    });
     // Draw actors above the objectives.
     for layer in 0..2 {
         for (i, unit) in game.units.iter().enumerate() {
-            if !unit.alive() || !game.visible_unit(unit) { continue; }
+            if !unit.alive() || (!matches!(unit.kind, Kind::Nexus) && !game.visible_unit(unit)) { continue; }
             let order = usize::from(!unit.kind.structure());
             if order != layer { continue; }
             let POINT { x, y } = project(m, unit.position);
             let color = super::scene::team(unit.side);
             match unit.kind {
                 Kind::Nexus => {
-                    fill(dc, &rect(x-4, y-2, 9, 5), color);
-                    fill(dc, &rect(x-2, y-4, 5, 9), color);
+                    fill(dc, &rect(x-7, y-3, 15, 7), color);
+                    fill(dc, &rect(x-3, y-7, 7, 15), color);
                 }
                 _ => {
                     for dy in -5_i32..=5 {

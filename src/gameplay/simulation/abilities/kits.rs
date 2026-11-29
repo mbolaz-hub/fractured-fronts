@@ -52,16 +52,17 @@ impl Game {
 
     pub(in crate::gameplay::simulation) fn bot_abilities(
         &mut self,
+        actor: usize,
         target: usize,
         ratio: f32,
     ) {
-        let bot = self.units[BOT];
+        let bot = self.units[actor];
         let position = self.units[target].position;
         let distance = bot.position.distance(position);
-        if ratio < 0.72 || distance < 155. { self.cast(BOT, 2, position); }
+        if ratio < 0.72 || distance < 155. { self.cast(actor, 2, position); }
         if self.units[target].alive() && distance < 225. {
-            if distance > 68. { self.cast(BOT, 1, position); }
-            if target == PLAYER && self.elapsed > 7. { self.cast(BOT, 3, position); }
+            if distance > 68. { self.cast(actor, 1, position); }
+            if self.elapsed > 7. { self.cast(actor, 3, position); }
         }
     }
 }

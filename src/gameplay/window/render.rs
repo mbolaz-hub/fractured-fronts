@@ -52,7 +52,8 @@ fn text(dc: HDC, font: HFONT, words: &[u16], area: &mut RECT, color: COLORREF, f
 pub(super) fn paint_button(state: &MatchWindow, item: &DRAWITEMSTRUCT) {
     let id = item.CtlID as u16;
     let hero = button_hero(id);
-    let selected = hero == Some(state.hero.get());
+    let selected = hero == Some(state.hero.get()) || matches!((id,state.arena.get()),
+        (super::WEST,super::Arena::West) | (super::EAST,super::Arena::East));
     let highlighted = selected || id == START;
     let focused = item.itemState & ODS_FOCUS != 0;
     let edge = if focused || highlighted {
@@ -103,11 +104,33 @@ fn draw_selection(dc: HDC, state: &MatchWindow, area: RECT) {
     label(
         dc,
         state.heading,
-        "Wybierz postać",
+        "Wybierz postać i mapę",
         rect(22, 13, width - 310, 43),
         TEXT,
         DT_SINGLELINE,
     );
+}
+
+fn draw_death_screen(dc: HDC, state: &MatchWindow, area: RECT, game: &Game) {
+    let center_x = (area.left + area.right) / 2;
+    let center_y = (area.top + area.bottom) / 2;
+    let centered = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+    art::frame(dc, rect(center_x-110, center_y-58, 220, 96), BORDER, BACKGROUND);
+    label(dc, state.normal, "Odrodzenie za", rect(center_x-110, center_y-50, 220, 26), TEXT, centered);
+    let seconds = game.units[PLAYER].respawn.ceil() as u32;
+    label(dc, state.heading, &format!("{seconds} s"), rect(center_x-110, center_y-22, 220, 44), ACCENT, centered);
+
+    let sources = game.units.iter().enumerate().zip(game.damage_received).filter(|(_, amount)| *amount > 0.);
+    let left = area.right - 280;
+    let top = area.top + 16;
+    art::frame(dc, rect(left, top, 264, 44 + sources.clone().count() as i32 * 28), BORDER, BACKGROUND);
+    label(dc, state.normal, "Otrzymane obrażenia", rect(left+12, top+6, 240, 26), ACCENT, DT_VCENTER | DT_SINGLELINE);
+    for (row, ((actor, unit), amount)) in sources.enumerate() {
+        let name = unit.kind.hero().map_or_else(|| "Nexus".to_owned(), |hero| format!("Bot {actor} - {}", hero.name()));
+        let y = top + 36 + row as i32 * 28;
+        label(dc, state.normal, &name, rect(left+12, y, 154, 26), TEXT, DT_VCENTER | DT_SINGLELINE);
+        label(dc, state.normal, &format!("{amount:.1}"), rect(left+168, y, 84, 26), TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
 }
 
 fn draw_arena(dc: HDC, state: &MatchWindow, area: RECT, game: &Game) {
@@ -131,6 +154,9 @@ fn draw_arena(dc: HDC, state: &MatchWindow, area: RECT, game: &Game) {
                 label(dc, state.heading, &seconds.to_string(), icon, rgb(255,255,255),
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
+        }
+        if !game.units[PLAYER].alive() {
+            draw_death_screen(dc, state, area, game);
         }
     } else {
         let center = (arena.top + arena.bottom) / 2;
@@ -163,38 +189,63 @@ fn draw_arena(dc: HDC, state: &MatchWindow, area: RECT, game: &Game) {
     }
 }
 
+/// Bitmap selected into a private DC. The owner drops it on resize or window teardown.
+pub(super) struct Surface {
+    pub(super) dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pub(super) size: (i32,i32),
+}
+
+impl Surface {
+    pub(super) fn new(screen: HDC, width: i32, height: i32) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(screen);
+            if dc.is_null() { return None; }
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let previous = SelectObject(dc, bitmap);
+            if previous.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self { dc, bitmap, previous, size: (width,height) })
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
 pub(super) fn draw(window: HWND, state: &MatchWindow) {
     let mut paint = PAINTSTRUCT::default();
     let screen = unsafe { BeginPaint(window, &mut paint) };
     let area = viewport(window);
     if !screen.is_null() && area.right > 0 && area.bottom > 0 {
-        let buffer = unsafe { CreateCompatibleDC(screen) };
-        let bitmap = if buffer.is_null() {
-            null_mut()
-        } else {
-            unsafe { CreateCompatibleBitmap(screen, area.right, area.bottom) }
-        };
-        let memory = if bitmap.is_null() { screen } else { buffer };
-        let previous = if bitmap.is_null() {
-            null_mut()
-        } else {
-            unsafe { SelectObject(buffer, bitmap) }
-        };
-        fill(memory, &area, BACKGROUND);
+        let mut cache = state.backbuffer.borrow_mut();
+        if cache.as_ref().map(|s| s.size) != Some((area.right,area.bottom)) {
+            *cache = Surface::new(screen, area.right, area.bottom);
+        }
+        let memory = cache.as_ref().map_or(screen, |s| s.dc);
         if let Some(round) = state.round.borrow().as_ref() {
             draw_arena(memory, state, area, &round.game);
         } else {
+            fill(memory, &area, BACKGROUND);
             draw_selection(memory, state, area);
         }
-        if !bitmap.is_null() {
-            unsafe {
-                BitBlt(screen, 0, 0, area.right, area.bottom, buffer, 0, 0, SRCCOPY);
-                SelectObject(buffer, previous);
-                DeleteObject(bitmap);
-            }
-        }
-        if !buffer.is_null() {
-            unsafe { DeleteDC(buffer) };
+        if cache.is_some() {
+            unsafe { BitBlt(screen, 0, 0, area.right, area.bottom, memory, 0, 0, SRCCOPY); }
         }
     }
     unsafe { EndPaint(window, &paint) };

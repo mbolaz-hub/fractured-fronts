@@ -39,6 +39,9 @@ pub(crate) const MATCH_CLOSED: u32 = WM_APP + 5;
 pub(crate) const MATCH_FULLSCREEN: u32 = WM_APP + 6;
 const CLASS: *const u16 = w!("MobaMatchWindow");
 const TITLE: *const u16 = w!("Fractured Front — rozgrywka");
+use super::map::Arena;
+const WEST: u16 = 209;
+const EAST: u16 = 210;
 const FIRST_HERO: u16 = 300;
 const START: u16 = 202;
 const CHANGE: u16 = 203;
@@ -50,7 +53,7 @@ const R: u16 = 208;
 
 const ABILITIES: [(u16, u32, &str); 4] = [(Q, 0, "Q"), (W, 2, "W"), (E, 1, "E"), (R, 3, "R")];
 const TIMER: usize = 1;
-const CAMERA_SPEED: f32 = 700.;
+const CAMERA_SPEED: f32 = 1200.;
 
 struct Round {
     game: Game,
@@ -67,12 +70,15 @@ fn button_hero(id: u16) -> Option<Hero> {
 pub(crate) struct MatchWindow {
     pub(crate) handle: Cell<HWND>,
     hero: Cell<Hero>,
+    arena: Cell<Arena>,
     camera: Cell<Point>,
     aim: Cell<Point>,
     round: RefCell<Option<Round>>,
+    backbuffer: RefCell<Option<render::Surface>>,
     normal: HFONT,
     heading: HFONT,
     follow: Cell<bool>,
+    follow_locked: Cell<bool>,
     top_down: Cell<bool>,
     show_range: Cell<bool>,
     cursor_bounds: Cell<Option<[i32; 4]>>,
@@ -83,16 +89,23 @@ impl MatchWindow {
         Self {
             handle: Cell::new(null_mut()),
             hero: Cell::new(Hero::One),
+            arena: Cell::new(Arena::West),
             camera: Cell::new(Point::default()),
             aim: Cell::new(Point::at(550., 280.)),
             round: RefCell::new(None),
+            backbuffer: RefCell::new(None),
             normal: font(16, FW_NORMAL),
             heading: typeface(32, FW_SEMIBOLD, w!("Georgia")),
             follow: Cell::new(false),
+            follow_locked: Cell::new(false),
             top_down: Cell::new(false),
             show_range: Cell::new(false),
             cursor_bounds: Cell::new(None),
         }
+    }
+
+    fn follows_player(&self) -> bool {
+        self.follow.get() || self.follow_locked.get()
     }
 
     pub(crate) fn release_cursor(&self) {
@@ -157,6 +170,8 @@ impl MatchWindow {
 
         for (id, label) in [
             (START, "Rozpocznij pojedynek"),
+            (WEST, "Mapa zachodnia"),
+            (EAST, "Mapa wschodnia"),
             (CHANGE, "Zmień postać"),
             (CLOSE, "Wróć do menu"),
 
@@ -256,6 +271,8 @@ fn control_layout(window: HWND, state: &MatchWindow) {
         }
     }
     let arena = board(area);
+    place(window, WEST, 22, 208, 160, 40);
+    place(window, EAST, 194, 208, 160, 40);
     let start_top = if active {
         (arena.top + arena.bottom) / 2 + 27
     } else {
@@ -281,6 +298,7 @@ fn control_layout(window: HWND, state: &MatchWindow) {
     );
 
     for (id, show) in [
+        (WEST, !active), (EAST, !active),
         (START, !active || outcome != 0),
         (CHANGE, outcome != 0),
         (CLOSE, !active || outcome != 0),
@@ -344,7 +362,7 @@ fn world_under_cursor(
 }
 
 fn edge_speed(pixel: i32, start: i32, end: i32) -> f32 {
-    const BAND: i32 = 100;
+    const BAND: i32 = 10;
     if pixel < start + BAND { -1. } else if pixel >= end - BAND { 1. } else { 0. }
 
 }
@@ -395,7 +413,7 @@ fn update_camera(window: HWND, state: &MatchWindow, game: &Game, dt: f32) {
     let client = viewport(window);
     let arena = board(client);
     if arena.right <= 0 || arena.bottom <= 0 { return; }
-    if !state.follow.get() {
+    if !state.follows_player() {
         let Some(edges) = cursor_area(window, arena) else { return };
         let delta = Point::at(edge_speed(mouse.x, edges.left, edges.right), edge_speed(mouse.y, edges.top, edges.bottom));
         let camera = scene::Camera::at(arena, state.camera.get(), state.top_down.get());
@@ -411,7 +429,7 @@ fn update_camera(window: HWND, state: &MatchWindow, game: &Game, dt: f32) {
 }
 
 fn start(window: HWND, state: &MatchWindow) {
-    let server = match MatchServer::start(state.hero.get()) {
+    let server = match MatchServer::start(state.hero.get(), state.arena.get(), window) {
         Ok(server) => server,
         Err(error) => {
             let message: Vec<_> = format!("Nie udało się uruchomić serwera meczu: {error}").encode_utf16().chain([0]).collect();
@@ -423,6 +441,7 @@ fn start(window: HWND, state: &MatchWindow) {
     let spawn = game.units[PLAYER].position;
     state.camera.set(spawn);
     state.aim.set(spawn);
+    state.follow_locked.set(false);
     state.follow.set(false);
     state.show_range.set(false);
     state.round.replace(Some(Round {
@@ -430,7 +449,7 @@ fn start(window: HWND, state: &MatchWindow) {
         last_tick: Instant::now(),
         server,
     }));
-    if unsafe { SetTimer(window, TIMER, 16, None) } == 0 {
+    if unsafe { SetTimer(window, TIMER, 250, None) } == 0 {
         state.round.replace(None);
         unsafe {
             MessageBoxW(
@@ -468,7 +487,7 @@ fn timer(window: HWND, state: &MatchWindow) {
             round.game.view_scale = camera.scale;
             round.game.top_down = top;
         }
-        if state.follow.get() {
+        if state.follows_player() {
             let player = round.game.units[PLAYER];
             if player.alive() {
                 state.camera.set(player.position);
@@ -495,6 +514,13 @@ fn command(window: HWND, state: &MatchWindow, id: u16) {
             unsafe {
                 InvalidateRect(child(window, FIRST_HERO + previous as u16), null(), 0);
                 InvalidateRect(child(window, id), null(), 0);
+            }
+        }
+        WEST | EAST if state.round.borrow().is_none() => {
+            state.arena.set(if id == WEST { Arena::West } else { Arena::East });
+            unsafe {
+                InvalidateRect(child(window, WEST), null(), 0);
+                InvalidateRect(child(window, EAST), null(), 0);
             }
         }
         START => start(window, state),
@@ -555,17 +581,21 @@ pub(crate) fn route(window: HWND, message: &MSG) -> bool {
             0x0d => {
                 let focused = unsafe { GetFocus() };
                 let id = unsafe { GetDlgCtrlID(focused) } as u16;
-                if (START..=R).contains(&id) || button_hero(id).is_some() {
+                if (START..=EAST).contains(&id) || button_hero(id).is_some() {
                     unsafe { SendMessageW(focused, BM_CLICK, 0, 0) };
                     return true;
                 }
             }
-            key @ (0x53 | 0x54 | 0x41 | 0x56) => {
+            key @ (0x50 | 0x53 | 0x54 | 0x41 | 0x56) => {
                 let state = unsafe { &*(GetWindowLongPtrW(window, GWLP_USERDATA) as *const MatchWindow) };
                 let mut active = state.round.borrow_mut();
                 let Some(round) = active.as_mut() else { return false };
                 if round.game.result != 0 || message.lParam & (1 << 30) != 0 { return true; }
                 match key {
+                    0x50 => {
+                        state.follow_locked.set(!state.follow_locked.get());
+                        if state.follows_player() { state.camera.set(round.game.units[PLAYER].position); }
+                    }
                     0x53 => round.server.send(Order::Stop),
                     0x54 => {
                         let mut mouse = POINT::default();
@@ -635,7 +665,17 @@ unsafe extern "system" fn proc(
             paint_button(state, unsafe { &*(lparam as *const DRAWITEMSTRUCT) });
             return 1;
         }
-        WM_TIMER if wparam == TIMER => timer(window, state),
+        super::server::FRAME_READY => {
+            if state.round.borrow().as_ref().is_some_and(|round| round.game.result == 0) {
+                timer(window, state);
+            }
+        }
+        WM_TIMER if wparam == TIMER => {
+            // Keep disconnect detection and repaint recovery if a notification is lost.
+            let stale = state.round.borrow().as_ref().is_some_and(|round|
+                round.last_tick.elapsed() >= std::time::Duration::from_millis(100));
+            if stale { timer(window, state); }
+        }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
             if message != WM_MOUSEMOVE && state.show_range.replace(false) {
                 unsafe { InvalidateRect(window, null(), 0) };
@@ -647,7 +687,7 @@ unsafe extern "system" fn proc(
             };
             if state.round.borrow().as_ref().is_some_and(|r| r.game.result == 0) {
                 if let Some(point) = minimap::world_at(viewport(window), mouse) {
-                    if message == WM_LBUTTONDOWN { state.camera.set(point); }
+                    if message == WM_LBUTTONDOWN && !state.follows_player() { state.camera.set(point); }
                     return 0;
                 }
                 if let Some(id) = hud_hit(viewport(window), state.hero.get(), mouse) {
@@ -673,6 +713,7 @@ unsafe extern "system" fn proc(
         }
         WM_COMMAND if (wparam >> 16) as u32 == BN_CLICKED => command(window, state, wparam as u16),
         WM_NCDESTROY => {
+            state.backbuffer.take();
             state.release_cursor();
             unsafe { KillTimer(window, TIMER) };
             state.round.replace(None);
@@ -708,7 +749,10 @@ mod tests {
             assert!(IsWindow(view) != 0);
             for hero in Hero::ALL {
                 command(view, &state, FIRST_HERO + hero as u16);
+                let (button, arena) = if hero == Hero::One { (WEST, Arena::West) } else { (EAST, Arena::East) };
+                SendMessageW(child(view, button), BM_CLICK, 0, 0);
                 command(view, &state, START);
+                assert_eq!(state.round.borrow().as_ref().unwrap().game.arena, arena);
                 let area = viewport(view);
                 let slots: Vec<_> = hud_slots(area, hero).collect();
                 assert_eq!(slots.len(), 4);
@@ -719,6 +763,15 @@ mod tests {
                 state.aim.set(Point::at(200., 280.));
                 let r = slots[0].3;
                 let pos = ((r.top + 5) << 16) | (r.left + 5);
+                let press_p = MSG { hwnd: view, message: WM_KEYDOWN, wParam: 0x50, ..MSG::default() };
+                assert!(route(view, &press_p));
+                assert!(state.follows_player());
+                assert!(route(view, &MSG { lParam: 1 << 30, ..press_p }));
+                assert!(state.follows_player());
+                assert!(route(view, &MSG { message: WM_KEYUP, wParam: 0x20, ..press_p }));
+                assert!(state.follows_player());
+                assert!(route(view, &press_p));
+                assert!(!state.follows_player());
                 let press_a = MSG { hwnd: view, message: WM_KEYDOWN, wParam: 0x41, ..MSG::default() };
                 assert!(route(view, &press_a));
                 assert!(state.show_range.get());

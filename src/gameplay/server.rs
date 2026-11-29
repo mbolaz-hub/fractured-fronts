@@ -69,15 +69,24 @@ impl Order {
     }
 }
 
+// Only one notification may be queued. A slow render consumes the newest
+// published snapshot instead of processing a backlog of obsolete frames.
+pub(super) const FRAME_READY: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 7;
+
+struct Published {
+    game: Game,
+    frame_pending: bool,
+}
+
 pub(super) struct MatchServer {
     sender: TcpStream,
-    latest: Arc<Mutex<Game>>,
+    latest: Arc<Mutex<Published>>,
     worker: Option<JoinHandle<()>>,
     failed: bool,
 }
 
 impl MatchServer {
-    pub(super) fn start(hero: Hero) -> io::Result<Self> {
+    pub(super) fn start(hero: Hero, arena: super::map::Arena, view: windows_sys::Win32::Foundation::HWND) -> io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let sender = TcpStream::connect(listener.local_addr()?)?;
         let endpoint = sender.local_addr()?;
@@ -91,12 +100,14 @@ impl MatchServer {
         sender.set_nodelay(true)?;
         sender.set_write_timeout(Some(Duration::from_millis(100)))?;
         receiver.set_nonblocking(true)?;
-        let game = Game::with_hero(hero);
-        let latest = Arc::new(Mutex::new(game.clone()));
+        let game = Game::on_map(hero, arena, arena.bases());
+        let latest = Arc::new(Mutex::new(Published { game: game.clone(), frame_pending: false }));
+        // The window owns this server and joins its worker during WM_NCDESTROY.
+        let view = view as usize;
         let published = Arc::clone(&latest);
         let worker = thread::Builder::new()
             .name("ff-match".into())
-            .spawn(move || serve(receiver, game, published))?;
+            .spawn(move || serve(receiver, game, published, view))?;
         Ok(Self {
             sender,
             latest,
@@ -106,7 +117,9 @@ impl MatchServer {
     }
 
     pub(super) fn snapshot(&self) -> Game {
-        self.latest.lock().unwrap().clone()
+        let mut latest = self.latest.lock().unwrap();
+        latest.frame_pending = false;
+        latest.game.clone()
     }
 
     pub(super) fn send(&mut self, order: Order) {
@@ -134,7 +147,7 @@ impl Drop for MatchServer {
     }
 }
 
-fn serve(mut socket: TcpStream, mut game: Game, latest: Arc<Mutex<Game>>) {
+fn serve(mut socket: TcpStream, mut game: Game, latest: Arc<Mutex<Published>>, view: usize) {
     let mut frame = [0; PACKET_SIZE];
     let mut used = 0;
     let mut next = Instant::now() + STEP;
@@ -166,7 +179,17 @@ fn serve(mut socket: TcpStream, mut game: Game, latest: Arc<Mutex<Game>>) {
         if next <= now {
             next = now + STEP;
         }
-        latest.lock().unwrap().clone_from(&game);
+        {
+            let mut snapshot = latest.lock().unwrap();
+            snapshot.game.clone_from(&game);
+            if view != 0 && !snapshot.frame_pending {
+                snapshot.frame_pending = unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        view as windows_sys::Win32::Foundation::HWND, FRAME_READY, 0, 0,
+                    ) != 0
+                };
+            }
+        }
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
 }
@@ -176,8 +199,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn completed_ticks_notify_the_view_without_queuing_old_frames() {
+        use windows_sys::{w,Win32::UI::WindowsAndMessaging::*};
+        use std::ptr::{null, null_mut};
+        unsafe {
+            let view = CreateWindowExW(0,w!("STATIC"),null(),0,0,0,0,0,HWND_MESSAGE,null_mut(),null_mut(),null());
+            assert!(!view.is_null());
+            let server = MatchServer::start(Hero::One,super::super::map::Arena::West,view).unwrap();
+            let take = || {
+                let mut message = MSG::default();
+                PeekMessageW(&mut message,view,FRAME_READY,FRAME_READY,PM_REMOVE) != 0
+            };
+            let wait = || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !take() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(2));
+                }
+            };
+            wait();
+            thread::sleep(STEP * 4);
+            assert!(!take());
+            let elapsed = server.snapshot().elapsed;
+            wait();
+            assert!(server.snapshot().elapsed > elapsed);
+            drop(server);
+            DestroyWindow(view);
+        }
+    }
+
+    #[test]
     fn server_handles_click_once_and_checks_its_own_cooldown() {
-        let mut server = MatchServer::start(Hero::One).unwrap();
+        let mut server = MatchServer::start(Hero::One, super::super::map::Arena::West, std::ptr::null_mut()).unwrap();
         let origin = server.snapshot().units[PLAYER].position;
         let cast = Order::Cast(1, origin + Point::at(-200., 0.));
         assert_eq!(server.snapshot().units[PLAYER].cooldown(1), 0.);

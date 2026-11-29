@@ -1,3 +1,4 @@
+use super::map::Arena;
 mod abilities;
 mod effects;
 
@@ -12,11 +13,14 @@ use effects::{Status, Trace};
 
 const MATCH_LENGTH: f32 = 20. * 60.;
 
+pub(super) const SIGHT_RADIUS_PX: f32 = 1200.;
 pub(crate) const PLAYER: usize = 0;
+#[cfg(test)]
 const BOT: usize = 1;
-const BLUE_NEXUS: usize = 2;
-const RED_NEXUS: usize = 3;
-const UNIT_COUNT: usize = 4;
+const HERO_COUNT: usize = 6;
+const BLUE_NEXUS: usize = HERO_COUNT;
+const RED_NEXUS: usize = BLUE_NEXUS + 1;
+const UNIT_COUNT: usize = RED_NEXUS + 1;
 pub(crate) const RESULT_DRAW: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,15 +54,6 @@ impl Side {
         }
     }
 
-    fn objective(self) -> Point {
-        match self {
-            Self::Blue => Point::at(157.*super::map::PLAN_SCALE, 221.*super::map::PLAN_SCALE),
-            Self::Red => Point::at(509.*super::map::PLAN_SCALE, 301.*super::map::PLAN_SCALE),
-        }
-    }
-    fn home(self) -> Point {
-        self.objective() + Point::at(-self.advance()*60., 0.)
-    }
     fn advance(self) -> f32 {
         if self == Self::Blue { 1. } else { -1. }
     }
@@ -197,8 +192,8 @@ impl Unit {
             *timer = (*timer - dt).max(0.);
         }
     }
-    fn walk(&mut self, destination: Point, dt: f32) {
-        let delta = super::map::waypoint(self.position, destination) - self.position;
+    fn walk(&mut self, arena: Arena, destination: Point, dt: f32) {
+        let delta = arena.waypoint(self.position, destination) - self.position;
         let speed =
             self.kind.speed() * (1. - self.status.slow.value());
         let next = (self.position + delta.direction() * delta.length().min(speed * dt)).lane();
@@ -244,6 +239,10 @@ pub(crate) struct Mark {
 
 #[derive(Clone)]
 pub(crate) struct Game {
+    pub(super) arena: Arena,
+    homes: [Point; 2],
+    spawns: [Point; HERO_COUNT],
+    pub(super) damage_received: [f32; UNIT_COUNT],
     pub(crate) units: [Unit; UNIT_COUNT],
     pub(crate) destination: Point,
     pub(crate) target: Option<usize>,
@@ -251,12 +250,13 @@ pub(crate) struct Game {
     pub(crate) result: u32,
     pub(super) view_scale: f32,
     pub(super) top_down: bool,
-    retreat: bool,
+    retreat: [bool; HERO_COUNT],
+    patrol: [Option<Point>; HERO_COUNT],
     pub(crate) shots: Vec<Shot>,
     pub(crate) marks: Vec<Mark>,
     pub(crate) effects: Vec<Effect>,
     zones: Vec<Zone>,
-    focus: [Trace; 2],
+    focus: [Trace; HERO_COUNT],
     projectile_group: u32,
     projectile_hits: [u32; UNIT_COUNT],
 }
@@ -264,39 +264,63 @@ pub(crate) struct Game {
 impl Game {
 
 
+    #[cfg(test)]
     pub(crate) fn with_hero(hero: Hero) -> Self {
+        let west = Point::at(157.,221.) * super::map::PLAN_SCALE;
+        Self::on_map(hero, Arena::West, [west, Point::at(WORLD_WIDTH-west.x,west.y)])
+    }
+
+    pub(super) fn on_map(hero: Hero, arena: Arena, bases: [Point; 2]) -> Self {
+        let homes = bases.map(|p| p + Point::at(0.,64.));
         let opponent = match hero { Hero::One => Hero::Two, Hero::Two => Hero::One };
         let units = [
-            Unit::new(Kind::Hero(hero), Side::Blue, Side::Blue.home()),
-            Unit::new(Kind::Hero(opponent), Side::Red, Side::Red.home()),
-            Unit::new(Kind::Nexus, Side::Blue, Side::Blue.objective()),
-            Unit::new(Kind::Nexus, Side::Red, Side::Red.objective()),
+            Unit::new(Kind::Hero(hero), Side::Blue, homes[0]),
+            Unit::new(Kind::Hero(opponent), Side::Red, homes[1]),
+            Unit::new(Kind::Hero(hero), Side::Red, homes[1] + Point::at(-48.,0.)),
+            Unit::new(Kind::Hero(opponent), Side::Red, homes[1] + Point::at(48.,0.)),
+            Unit::new(Kind::Hero(opponent), Side::Blue, homes[0] + Point::at(-48.,0.)),
+            Unit::new(Kind::Hero(hero), Side::Blue, homes[0] + Point::at(48.,0.)),
+            Unit::new(Kind::Nexus, Side::Blue, bases[0]),
+            Unit::new(Kind::Nexus, Side::Red, bases[1]),
         ];
         Self {
-            units,
-            destination: Side::Blue.home(),
+            damage_received: [0.; UNIT_COUNT],
+            spawns: std::array::from_fn(|i| units[i].position),
+            arena, homes, units,
+            destination: homes[0],
             target: None,
             elapsed: 0.,
             result: 0,
             view_scale: 1.,
             top_down: false,
-            retreat: false,
+            retreat: [false; HERO_COUNT],
+            patrol: std::array::from_fn(|i| (i != PLAYER).then(|| arena.patrol_point())),
             shots: Vec::new(),
             marks: Vec::new(),
             effects: Vec::new(),
             zones: Vec::new(),
-            focus: [Trace::default(); 2],
+            focus: [Trace::default(); HERO_COUNT],
             projectile_group: 0,
             projectile_hits: [0; UNIT_COUNT],
         }
     }
 
     pub(super) fn sees(&self, point: Point) -> bool {
-        let player = self.units[PLAYER];
-        if !player.alive() { return false; }
-        let offset = point - player.position;
+        self.team_sees(self.units[PLAYER].side, point)
+    }
+
+    fn team_sees(&self, side: Side, point: Point) -> bool {
+        self.units[..HERO_COUNT].iter().any(|unit| unit.side == side && unit.alive()
+            && self.observer_sees(unit.position, point))
+    }
+
+    fn observer_sees(&self, origin: Point, point: Point) -> bool {
+        self.in_sight_range(origin,point) && self.clear_sight(origin,point)
+    }
+
+    pub(super) fn in_sight_range(&self, origin: Point, point: Point) -> bool {
+        let offset = point - origin;
         use super::geometry::{COS, SIN, ELEV_SIN};
-        const SIGHT_RADIUS_PX: f32 = 1200.;
         let projected = if self.top_down {
             offset
         } else {
@@ -304,7 +328,10 @@ impl Game {
         };
         let radius = SIGHT_RADIUS_PX / self.view_scale;
         projected.x * projected.x + projected.y * projected.y <= radius * radius
-            && super::map::clear_segment(player.position, point).distance(point) < 0.001
+    }
+
+    fn clear_sight(&self, origin: Point, point: Point) -> bool {
+        self.arena.clear_sight(origin, point)
     }
 
     pub(super) fn visible_unit(&self, unit: &Unit) -> bool {
@@ -350,7 +377,7 @@ impl Game {
                     .total_cmp(&b.position.distance(point))
             })
             .map(|(index, _)| index);
-        self.destination = super::map::on_floor(point.lane());
+        self.destination = self.arena.on_floor(point.lane());
     }
 
     fn reach(&self, a: usize, b: usize) -> bool {
@@ -407,10 +434,14 @@ impl Game {
         let damage = self.defended_damage(source, victim, damage);
         let unit = &mut self.units[victim];
 
+        let previous_health = unit.health;
         unit.health = (unit.health - damage).max(0.);
+        if victim == PLAYER {
+            self.damage_received[source] += previous_health - unit.health;
+        }
         if unit.health == 0. {
             match victim {
-                PLAYER | BOT => unit.respawn = 5.,
+                0..HERO_COUNT => unit.respawn = 5.,
                 BLUE_NEXUS => self.result = 2,
                 RED_NEXUS => self.result = 1,
                 _ => {}
@@ -462,22 +493,24 @@ impl Game {
             mark.remaining > 0.
         });
 
-        for i in [PLAYER, BOT] {
+        for i in 0..HERO_COUNT {
             let unit = &mut self.units[i];
             if unit.alive() {
-                let home = unit.side.home();
+                let home = self.homes[unit.side as usize];
                 if unit.position.distance(home) <= 65. {
                     unit.health = (unit.health + 28. * dt).min(unit.kind.health());
                 }
             } else {
                 unit.respawn -= dt;
                 if unit.respawn <= 0. {
-                    *unit = Unit::new(unit.kind, unit.side, unit.side.home());
+                    *unit = Unit::new(unit.kind, unit.side, self.spawns[i]);
                     if i == PLAYER {
+                        self.damage_received.fill(0.);
                         self.destination = unit.position;
                     }
-                    if i == BOT {
-                        self.retreat = false;
+                    if i != PLAYER {
+                        self.retreat[i] = false;
+                        self.patrol[i] = Some(self.arena.patrol_point());
                     }
                 }
             }
@@ -497,7 +530,7 @@ impl Game {
             }
             match i {
                 PLAYER => self.player_update(dt),
-                BOT => self.bot_update(dt),
+                1..HERO_COUNT => self.bot_update(i, dt),
                 _ => {}
             }
         }
@@ -516,62 +549,48 @@ impl Game {
         } else if self.target.is_some() {
             self.stop_player();
         } else {
-            self.units[PLAYER].walk(self.destination, dt);
+            self.units[PLAYER].walk(self.arena,self.destination, dt);
         }
     }
 
-    fn bot_update(&mut self, dt: f32) {
-        let bot = self.units[BOT];
+    fn bot_update(&mut self, actor: usize, dt: f32) {
+        let bot = self.units[actor];
         let ratio = bot.health / bot.kind.health();
-        if ratio < 0.3 {
-            self.retreat = true;
-        }
-        if ratio > 0.82 {
-            self.retreat = false;
-        }
-        if self.retreat {
-            let home = bot.side.home();
-            if bot.position.distance(home) > 170. {
-                self.bot_abilities(PLAYER, ratio);
-            }
-            self.units[BOT].walk(home, dt);
-            return;
-        }
+        if ratio < 0.3 { self.retreat[actor] = true; }
+        if ratio > 0.82 { self.retreat[actor] = false; }
 
-        let objective = bot.side.enemy().nexus();
-        let player = self.units[PLAYER];
-        let distance = bot.position.distance(player.position);
-        let target = if player.alive()
-            && !player.status.concealed()
-            && distance <= 205.
-        {
-            Some(PLAYER)
+        let target = self.units[..HERO_COUNT].iter().enumerate()
+            .filter(|(_, enemy)| enemy.alive() && enemy.side != bot.side && !enemy.status.concealed())
+            .map(|(i, enemy)| (i, bot.position.distance(enemy.position)))
+            .filter(|&(i, _)| self.team_sees(bot.side, self.units[i].position))
+            .min_by(|a,b| a.1.total_cmp(&b.1)).map(|(i,_)| i);
+        let attack_target = target.filter(|&enemy| {
+            let position = self.units[enemy].position;
+            bot.position.distance(position) <= 205. && self.clear_sight(bot.position, position)
+        });
+        if self.retreat[actor] {
+            if let Some(enemy) = attack_target { self.bot_abilities(actor, enemy, ratio); }
+            self.units[actor].walk(self.arena, self.homes[bot.side as usize], dt);
+        } else if let Some(enemy) = target {
+            if attack_target.is_some() {
+                self.bot_abilities(actor, enemy, ratio);
+                self.cast(actor, 0, self.units[enemy].position);
+            }
+            if self.units[enemy].alive() { self.move_or_strike(actor, enemy, dt); }
+        } else if let Some(point) = self.patrol[actor] {
+            self.units[actor].walk(self.arena, point, dt);
+            if self.units[actor].position.distance(point) < 8. { self.patrol[actor] = None; }
         } else {
-            None
-        };
-
-        if let Some(target) = target {
-            let enemy = self.units[target];
-            self.bot_abilities(target, ratio);
-            let reach = 255.;
-            if bot.position.distance(enemy.position) <= reach {
-                self.cast(BOT, 0, enemy.position);
-            }
-            if self.units[target].alive() {
-                self.move_or_strike(BOT, target, dt);
-            }
-            return;
+            self.move_or_strike(actor, bot.side.enemy().nexus(), dt);
         }
-
-        self.move_or_strike(BOT, objective, dt);
     }
 
     fn move_or_strike(&mut self, actor: usize, target: usize, dt: f32) {
-        if self.reach(actor, target) {
+        if self.reach(actor, target) && self.clear_sight(self.units[actor].position, self.units[target].position) {
             self.strike(actor, target);
         } else {
             let position = self.units[target].position;
-            self.units[actor].walk(position, dt);
+            self.units[actor].walk(self.arena,position, dt);
         }
     }
 }
