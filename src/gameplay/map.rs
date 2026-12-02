@@ -1,5 +1,4 @@
-//! Floor plan traced in a 640-wide reference frame from assets/mapa.png.
-//! Rectangles cover rooms, doorways and corridors; all consumers use this union.
+//! Gameplay and rendering share the walkable pixels of the baked Blender floor maps.
 use super::geometry::Point;
 use std::{cell::RefCell, collections::VecDeque, sync::LazyLock};
 
@@ -13,54 +12,26 @@ const COUNT: usize = COLS * ROWS;
 const ROUTE_CACHE_SIZE: usize = 12;
 const NO_ROUTE: u16 = u16::MAX;
 const _: () = assert!(COUNT <= NO_ROUTE as usize);
-const FLOOR: &[(usize, usize, usize, usize)] = &[
-    // Northwest chamber group and its two approaches
-    (116,30,160,85),(158,36,181,49),(180,30,216,69),(191,67,206,99),
-    (131,82,144,141),(131,96,218,110),(110,139,185,179),(140,177,154,196),
-    (215,92,248,130),(223,127,238,167),(198,150,239,165),(198,162,212,210),
-    (233,150,285,165),(273,160,286,210),
-    // Western loop and central approach
-    (35,153,84,197),(51,193,66,246),(59,214,117,229),(29,243,84,301),
-    (80,287,115,301),(112,271,196,333),(142,249,155,274),
-    (113,193,198,253),(194,210,222,226),(220,186,273,262),
-    (238,260,257,299),(194,296,279,309),(271,207,299,222),
-    // North vaults
-    (265,48,330,109),(306,103,330,151),(306,128,375,162),
-    (327,66,376,83),(333,22,360,61),(345,57,356,71),
-    (358,28,376,42),(373,22,471,86),(411,83,430,101),
-    // Central hall and eastern loop
-    (335,160,352,181),(296,178,383,243),(336,240,353,264),
-    (374,142,402,158),(385,139,401,193),(380,182,401,199),
-    (400,98,450,200),(447,159,473,173),(470,137,517,179),
-    (421,198,437,217),(392,215,450,296),(412,289,448,315),
-    (449,239,475,253),(462,215,478,250),(465,216,541,231),
-    (527,158,540,222),(515,158,569,172),(556,128,569,163),
-    (539,83,584,119),(547,76,576,129),(532,94,591,113),
-    (537,201,562,214),(559,182,601,237),(577,233,591,307),
-    (541,293,585,307),(477,269,540,333),(536,291,563,310),
-    // Southern galleries
-    (447,295,480,308),(415,312,428,352),(384,340,424,353),
-    (301,262,380,299),(276,294,390,354),(270,311,281,354),
-    (378,282,395,294),(379,223,396,235),
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Arena { West, East }
 
-static GRIDS: LazyLock<[Vec<bool>; 2]> = LazyLock::new(|| [Arena::West, Arena::East].map(|arena| {
-    (0..COUNT).map(|i| {
-        let col = i % COLS;
-        let row = i / COLS;
-        let mirror = COLS - 1 - col;
-        let source = match arena { Arena::West => col.min(mirror), Arena::East => col.max(mirror) };
-        let (x, y) = (source * 4 + 2, row * 4 + 2);
-        // The western vault formerly connected through the removed eastern wing.
-        (arena == Arena::West && (78..82).contains(&col) && (24..48).contains(&row))
-            || FLOOR.iter().any(|&(l,t,r,b)| x >= l && x < r && y >= t && y < b)
-    }).collect()
-}));
+const BMP_BYTES: usize = 54 + COUNT * 3;
+const FLOOR_IMAGES: [&[u8; BMP_BYTES]; 2] = [
+    include_bytes!("../../assets/maps/west.bmp"),
+    include_bytes!("../../assets/maps/east.bmp"),
+];
+
+static GRIDS: LazyLock<[Vec<bool>; 2]> = LazyLock::new(|| FLOOR_IMAGES.map(|bmp|
+    bmp[54..].chunks_exact(3).map(|p| p != [0, 0, 0]).collect()
+));
 
 impl Arena {
+    pub(super) fn floor_color(self, col: usize, row: usize) -> u32 {
+        let offset = 54 + 3 * (row * COLS + col);
+        let pixel = &FLOOR_IMAGES[self as usize][offset..offset+3];
+        crate::ui::theme::rgb(pixel[2], pixel[1], pixel[0])
+    }
+
     fn grid(self) -> &'static [bool] { &GRIDS[self as usize] }
 
     pub(super) fn floor(self, x: usize, y: usize) -> bool {
@@ -125,7 +96,27 @@ impl Arena {
         if sums[d+r] + sums[t+l] == sums[d+l] + sums[t+r] {
             return true;
         }
-        self.clear_segment(from, to).distance(to) < 0.001
+        // Traverse the actual grid crossings. Fixed-length movement steps can
+        // clip a nearby corner even when the sight ray misses it.
+        let (mut x, mut y) = (ax, ay);
+        let dx = to.x as f64 - from.x as f64;
+        let dy = to.y as f64 - from.y as f64;
+        let sx = if dx > 0. { 1 } else { -1 };
+        let sy = if dy > 0. { 1 } else { -1 };
+        while (x, y) != (bx, by) {
+            let cross_x = if x == bx { f64::INFINITY } else {
+                (((x + usize::from(sx > 0)) as f64 * CELL as f64 - from.x as f64) * dy.abs()).abs()
+            };
+            let cross_y = if y == by { f64::INFINITY } else {
+                (((y + usize::from(sy > 0)) as f64 * CELL as f64 - from.y as f64) * dx.abs()).abs()
+            };
+            if cross_x == cross_y && (!self.floor(x.wrapping_add_signed(sx), y)
+                || !self.floor(x, y.wrapping_add_signed(sy))) { return false; }
+            if cross_x <= cross_y { x = x.wrapping_add_signed(sx); }
+            if cross_y <= cross_x { y = y.wrapping_add_signed(sy); }
+            if !self.floor(x, y) { return false; }
+        }
+        true
     }
 }
 
@@ -316,7 +307,7 @@ mod tests {
                     cache.prepare(arena,origin);
                     for _ in 0..128 {
                         let target = origin + Point::at(random()-0.5,random()-0.5)*(48.*CELL);
-                        let exact = arena.clear_segment(origin,target).distance(target) < 0.001;
+                        let exact = arena.clear_sight(origin,target);
                         assert_eq!(cache.visible(target),exact);
                     }
                 }

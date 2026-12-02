@@ -361,9 +361,10 @@ fn world_under_cursor(
     )
 }
 
+const EDGE_BAND: i32 = 10;
+
 fn edge_speed(pixel: i32, start: i32, end: i32) -> f32 {
-    const BAND: i32 = 10;
-    if pixel < start + BAND { -1. } else if pixel >= end - BAND { 1. } else { 0. }
+    if pixel < start + EDGE_BAND { -1. } else if pixel >= end - EDGE_BAND { 1. } else { 0. }
 
 }
 
@@ -834,9 +835,11 @@ mod tests {
     #[test]
     fn edge_scrolling_is_constant_in_each_band() {
         assert_eq!(edge_speed(8, 8, 808), -1.);
-        assert_eq!(edge_speed(20, 8, 808), -1.);
+        assert_eq!(edge_speed(8 + EDGE_BAND - 1, 8, 808), -1.);
+        assert_eq!(edge_speed(8 + EDGE_BAND, 8, 808), 0.);
         assert_eq!(edge_speed(400, 8, 808), 0.);
-        assert_eq!(edge_speed(795, 8, 808), 1.);
+        assert_eq!(edge_speed(808 - EDGE_BAND - 1, 8, 808), 0.);
+        assert_eq!(edge_speed(808 - EDGE_BAND, 8, 808), 1.);
         assert_eq!(edge_speed(807, 8, 808), 1.);
     }
 }

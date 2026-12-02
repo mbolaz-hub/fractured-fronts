@@ -135,14 +135,11 @@ fn draw_death_screen(dc: HDC, state: &MatchWindow, area: RECT, game: &Game) {
 
 fn draw_arena(dc: HDC, state: &MatchWindow, area: RECT, game: &Game) {
     let arena = board(area);
-    super::scene::draw(
-        dc,
-        super::scene::Camera::at(arena, state.camera.get(), state.top_down.get()),
-        game, state.show_range.get(),
-    );
+    let camera = super::scene::Camera::at(arena, state.camera.get(), state.top_down.get());
+    super::scene::draw(dc, camera, game, state.show_range.get());
     let width = area.right;
     if game.result == 0 {
-        super::minimap::draw(dc, area, game);
+        super::minimap::draw(dc, area, game, camera);
         let hero = state.hero.get();
         for (_, slot, column, outer) in hud_slots(area, hero) {
             let seconds = game.units[PLAYER].cooldown(slot).ceil() as u32;

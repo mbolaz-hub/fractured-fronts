@@ -1,10 +1,9 @@
 use super::{Camera, Mesh, Point, Vec3, rgb, shade};
-use crate::gameplay::geometry::WORLD_WIDTH;
+use crate::gameplay::map::{Arena, CELL, COLS, ROWS};
+use std::sync::LazyLock;
 use std::f32::consts::TAU;
 
-const PLASTER: u32 = rgb(207, 176, 131);
 const STEEL: u32 = rgb(66, 78, 74);
-const MARK: u32 = rgb(208, 158, 68);
 fn vertex(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
@@ -91,52 +90,70 @@ pub(super) fn shadow(m: &mut Mesh, p: Point, r: f32) {
         m.face(&[Vec3::at(p, 0.42), at(i), at(i + 1)], rgb(109, 102, 87));
     }
 }
-fn noise(a: i32, b: i32) -> f32 {
-    let mut n = (a as u32).wrapping_mul(0x27d4eb2d) ^ (b as u32).wrapping_mul(0x165667b1);
-    n = (n ^ (n >> 15)).wrapping_mul(0x85ebca6b);
-    ((n ^ (n >> 13)) & 0xffff) as f32 / 65535.
+struct MapFace {
+    vertices: [Vec3; 4],
+    count: usize,
+    color: u32,
 }
 
-pub(super) fn terrain(m: &mut Mesh, camera: Camera, arena: crate::gameplay::map::Arena) {
-    use crate::gameplay::map::{Arena, CELL, COLS, ROWS, PLAN_SCALE};
-    tile(m, -4096., -4096., -2., WORLD_WIDTH+8192., WORLD_WIDTH+8192., rgb(52,48,43));
-    for row in 0..ROWS {
-        for col in 0..COLS {
-            if !arena.floor(col,row) { continue; }
-            let x=col as f32*CELL;
-            let y=row as f32*CELL;
-            let p=Point::at(x+CELL/2.,y+CELL/2.);
-            if !camera.visible(p,48.) {continue;}
-            let slab=shade(PLASTER,0.86+0.08*noise((col/3) as i32,(row/3) as i32));
-            tile(m,x,y,0.,CELL,CELL,slab);
-            if col%3==0 { tile(m,x,y,0.1,0.9,CELL,shade(slab,0.77)); }
-            if row%3==0 { tile(m,x,y,0.1,CELL,0.9,shade(slab,0.77)); }
-            let stone=shade(rgb(120,109,91),0.96+0.09*noise(col as i32,row as i32));
-            for (dx,dy) in [(-1,0),(1,0),(0,-1),(0,1)] {
-                if !arena.floor(col.wrapping_add_signed(dx),row.wrapping_add_signed(dy)) {
-                    let (w,d)=if dx==0 {(CELL+2.,4.)} else {(4.,CELL+2.)};
-                    let wall=p+Point::at(dx as f32*(CELL/2.+2.),dy as f32*(CELL/2.+2.));
-                    block(m,wall,0.,w,d,14.,stone);
+struct Scenery {
+    backdrop: MapFace,
+    chunks: Vec<Vec<MapFace>>,
+}
+
+const CHUNK: usize = 8;
+const CHUNK_COLS: usize = COLS.div_ceil(CHUNK);
+const CHUNK_ROWS: usize = ROWS.div_ceil(CHUNK);
+
+impl Scenery {
+    fn load(mut data: &[u8]) -> Self {
+        let mut backdrop = None;
+        let mut chunks: Vec<Vec<MapFace>> = (0..CHUNK_COLS*CHUNK_ROWS).map(|_| Vec::new()).collect();
+        while !data.is_empty() {
+            let count = data[0] as usize;
+            assert!((3..=4).contains(&count));
+            let mut face = MapFace { count, color: rgb(data[1], data[2], data[3]), vertices: [Vec3::default(); 4] };
+            data = &data[4..];
+            for v in &mut face.vertices[..count] {
+                let mut coords = data[..12].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()));
+                *v = Vec3::new(coords.next().unwrap(),coords.next().unwrap(),coords.next().unwrap());
+                data = &data[12..];
+            }
+            if backdrop.is_none() {
+                backdrop = Some(face);
+            } else {
+                let center = face.vertices[0];
+                let ix = (center.x / (CELL * CHUNK as f32)) as usize;
+                let iy = (center.y / (CELL * CHUNK as f32)) as usize;
+                chunks[iy.min(CHUNK_ROWS-1)*CHUNK_COLS+ix.min(CHUNK_COLS-1)].push(face);
+            }
+        }
+        Self { backdrop: backdrop.expect("map backdrop"), chunks }
+    }
+}
+
+static WEST: LazyLock<Scenery> = LazyLock::new(|| Scenery::load(include_bytes!("../../../../assets/maps/west.mesh")));
+static EAST: LazyLock<Scenery> = LazyLock::new(|| Scenery::load(include_bytes!("../../../../assets/maps/east.mesh")));
+
+pub(super) fn terrain(m: &mut Mesh, camera: Camera, arena: Arena) {
+    let map = match arena { Arena::West => &*WEST, Arena::East => &*EAST };
+    let background = &map.backdrop;
+    m.face(&background.vertices[..background.count], background.color);
+    let span = CELL * CHUNK as f32;
+    for (i, details) in map.chunks.iter().enumerate() {
+        let col = (i % CHUNK_COLS) * CHUNK;
+        let row = (i / CHUNK_COLS) * CHUNK;
+        let center = Point::at(col as f32*CELL + span/2., row as f32*CELL + span/2.);
+        if !camera.visible(center, span + 160.) { continue; }
+        for y in row..(row+CHUNK).min(ROWS) {
+            for x in col..(col+CHUNK).min(COLS) {
+                if arena.floor(x,y) {
+                    tile(m, x as f32*CELL, y as f32*CELL, 0., CELL, CELL, arena.floor_color(x,y));
                 }
             }
         }
-    }
-    // The round chamber in the northeast and the columns in the southern hall.
-    for mirrored in [false,true] {
-        let position = |x: f32,y: f32| {
-            Point::at(if mirrored { WORLD_WIDTH-x*PLAN_SCALE } else { x*PLAN_SCALE }, y*PLAN_SCALE)
-        };
-        if arena == Arena::East {
-            let shrine = position(561.,102.);
-            ring(m,shrine,43.,0.2,4.,MARK);
-            ring(m,shrine,17.,0.2,3.,STEEL);
-        }
-        for x in [302.,320.,338.,355.,373.] {
-            if (x < 320.) != (arena == Arena::West) { continue; }
-            for y in [313.,333.] {
-                let base = position(x,y);
-                if camera.visible(base,45.) { frustum(m,base,0.,20.,6.,5.,8,0.,PLASTER); }
-            }
+        for face in details {
+            m.face(&face.vertices[..face.count],face.color);
         }
     }
 }

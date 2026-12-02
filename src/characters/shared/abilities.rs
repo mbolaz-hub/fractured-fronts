@@ -21,28 +21,39 @@ fn q(game: &mut Game, source: usize, point: Point) -> bool {
         repeated: 0.60,
         ..SkillHit::default()
     };
-    for angle in [-0.21_f32, 0., 0.21] {
+    for angle in [-0.42_f32, -0.35, -0.28 -0.21, -0.14, -0.07, 0., 0.07, 0.14, 0.21, 0.28, 0.35, 0.42] {
         let (sin, cos) = angle.sin_cos();
         let aim = Point::at(
             direction.x * cos - direction.y * sin,
             direction.x * sin + direction.y * cos,
         );
-        game.launch(source, aim, damage, hit, 500., 2.);
+        game.launch(source, aim, damage, hit, 700., 0.3, 0.75);
         game.fx(source, Shape::Beam, origin, origin + aim * 78., 5., 0.32);
     }
     true
 }
-
+use std::thread;
+use std:: time::Duration;
 /// Znak Łowcy. Oznacza i ujawnia bohatera.
 fn w(game: &mut Game, source: usize, point: Point) -> bool {
     let origin = game.units[source].position;
-    let Some(target) = game.enemy_target(source, point, 325., true) else {
-        return false;
+    let direction = game.cast_direction(source, point);
+    let damage = game.physical(source, 10., 1.);
+    game.projectile_group = game.projectile_group.wrapping_add(1).max(1);
+    let hit = SkillHit {
+        group: game.projectile_group,
+        repeated: 0.60,
+        ..SkillHit::default()
     };
-    game.mark_tag(source, target, 6.);
-    game.units[target].status.revealed = 6.;
-    let position = game.units[target].position;
-    game.fx(source, Shape::Mark, origin, position, 33., 1.5);
+        let aim = Point::at(
+            direction.x ,
+            direction.y,
+        ); 
+        game.launch(source, aim, damage, hit, 500., 4., 1.5);
+        game.fx(source, Shape::Beam, origin, origin + aim * 78., 5., 0.32);
+        
+        
+        
     true
 }
 

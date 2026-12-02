@@ -8,8 +8,8 @@ fn duel_renders_offscreen() {
     let area = RECT {
         left: 0,
         top: 0,
-        right: 1220,
-        bottom: 650,
+        right: if std::env::var_os("FF_PROFILE_PAN").is_some() {1920} else {1220},
+        bottom: if std::env::var_os("FF_PROFILE_PAN").is_some() {1080} else {650},
     };
     let camera = Camera::at(area, Point::at(1250., 1750.), false);
     let mut g = Game::with_hero(Hero::One);
@@ -69,6 +69,23 @@ fn duel_renders_offscreen() {
             }
             samples.sort_unstable();
             eprintln!("follow 1220x650, frame time (us): median {}, p95 {}, max {}", samples[120], samples[228], samples[239]);
+        }
+        if std::env::var_os("FF_PROFILE_PAN").is_some() {
+            // Edge-scroll at 1200 screen pixels/second at a nominal 60 Hz.
+            let view = rect(0, 0, 1920, 1080);
+            let base = Camera::at(view, player, false);
+            let mut samples = Vec::new();
+            for frame in 0_i32..241 {
+                let distance = 20. * (60 - (frame % 120 - 60).abs()) as f32;
+                let center = player + base.offset(distance, distance * 0.25);
+                let start = std::time::Instant::now();
+                draw(dc, Camera::at(view, center, false), &g, false);
+                GdiFlush();
+                if frame > 0 { samples.push(start.elapsed().as_micros()); }
+            }
+            samples.sort_unstable();
+            eprintln!("pan 1920x1080 (us): median {}, p95 {}, p99 {}, max {}",
+                samples[120], samples[228], samples[237], samples[239]);
         }
         SelectObject(dc, old);
         DeleteObject(bitmap);

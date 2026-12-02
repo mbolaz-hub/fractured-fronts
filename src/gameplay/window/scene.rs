@@ -61,6 +61,12 @@ impl Camera {
         let f = dy / (self.scale * ELEV_SIN);
         Point::at(COS * r - SIN * f, SIN * r + COS * f)
     }
+    pub(super) fn ground_corners(self) -> [Point; 4] {
+        let r = self.area;
+        [(r.left,r.top), (r.right,r.top), (r.right,r.bottom), (r.left,r.bottom)]
+            .map(|(x,y)| self.ground(x,y))
+    }
+
     pub(super) fn ground(self, sx: i32, sy: i32) -> Point {
         self.center
             + self.offset(
@@ -103,11 +109,6 @@ impl Camera {
             && x < self.area.right as f32 + margin
             && y > self.area.top as f32 - margin
             && y < self.area.bottom as f32 + margin
-    }
-    fn x_range(self) -> (f32, f32) {
-        let a = self.ground(self.area.left, self.area.bottom).x;
-        let b = self.ground(self.area.right, self.area.top).x;
-        (a - 240., b + 240.)
     }
 }
 fn model_bounds(kind: Kind) -> (f32, f32) {
@@ -167,9 +168,10 @@ pub(super) fn draw(dc: HDC, camera: Camera, game: &Game, show_range: bool) {
                 None => team(shot.side),
             };
             let direction = shot.velocity.direction();
+            let scale = shot.size_scale;
             let nose = Vec3::at(shot.position, 21.);
-            m.segment(Vec3::at(shot.position - direction * 14., 21.), nose, 2., c);
-            m.gem(nose, 4., 10., c);
+            m.segment(Vec3::at(shot.position - direction * (14. * scale), 21.), nose, 2. * scale, c);
+            m.gem(nose, 4. * scale, 10. * scale, c);
         }
         for mark in &game.marks {
             if !game.sees(mark.from) || !game.sees(mark.to) { continue; }

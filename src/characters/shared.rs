@@ -22,7 +22,7 @@ pub(crate) const fn profile(name: &'static str) -> Profile { Profile {
         "Cień Przewietrzenia",
         "Deszcz Zaćmienia",
     ],
-    cooldowns: [1., 12., 14., 90.],
+    cooldowns: [1., 1., 1., 1.],
     descriptions: [
         "Trzy strzały w wachlarzu.",
         "Oznacza i ujawnia bohatera.",

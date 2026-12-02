@@ -65,3 +65,24 @@ Każdy pojedynek uruchamia lokalny serwer w osobnym wątku gry. Serwer aktualizu
 Dane bohatera są w `src/characters/<postać>.rs`, a wykonanie jego aktywnych umiejętności w `src/characters/<postać>/abilities.rs`. Wspólne reguły trafień, stref, efektów okresowych i pasywnych należą do symulacji.
 
 Kliknięcie ikony lub pojedyncze naciśnięcie skrótu wysyła do serwera przez TCP numer umiejętności i współrzędne celu. Połączenie jest lokalne (127.0.0.1). Serwer wybiera kod według postaci gracza i sprawdza stan meczu, życie, odnowienie oraz warunki konkretnej umiejętności. Klient rysuje otrzymany stan. Ruch, zatrzymanie i rozkaz ataku korzystają z tego samego połączenia.
+
+## Mapy z Blendera
+
+Podłoga aren pochodzi z obrazów `assets/maps/west.bmp` i `east.bmp`. Jeden piksel odpowiada polu 32 × 32 jednostki. Czarny piksel blokuje ruch. Pozostałe piksele określają kolor podłogi na arenie i minimapie. Pliki `.mesh` przechowują ściany, spoiny i dekoracje. Gra losuje bazy przy starcie meczu.
+
+Po edycji scen na pulpicie uruchom polecenie z katalogu projektu i przebuduj grę. Eksporter odczytuje obiekty Floor, Joints, Walls, Landmarks i Backdrop. Każdy czworokąt siatki Floor powinien odpowiadać jednemu polu.
+
+```powershell
+& 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe' -b --python-exit-code 1 -P tools/bake_maps.py -- ([Environment]::GetFolderPath('Desktop'))
+```
+
+## Modele bohaterów z Blendera
+
+Pliki `Fractured Front - Blue.blend` i `Fractured Front - Red.blend` na pulpicie zawierają modele, materiały oraz kształty animacji `Stride` (krok) i `Strike` (atak). Zachowaj nazwy obiektów Blue i Red. Po edycji uruchom z katalogu projektu:
+
+```powershell
+& 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe' -b --python-exit-code 1 -P tools/bake_heroes.py -- ([Environment]::GetFolderPath('Desktop'))
+cargo build --release
+```
+
+Eksporter zapisuje do `assets/heroes` klatki z kolorem i głębokością dla obu kamer. Podczas meczu gra wybiera klatkę według kierunku, kroku i fazy ataku. Blender jest potrzebny do eksportu. Po przebudowaniu zaktualizuj główny `ff.exe` zgodnie z instrukcją powyżej.

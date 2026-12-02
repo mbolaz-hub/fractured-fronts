@@ -7,16 +7,22 @@ use crate::ui::{art, controls::fill, theme::rgb};
 use windows_sys::Win32::{Foundation::{POINT, RECT}, Graphics::Gdi::HDC};
 
 fn bounds(area: RECT) -> RECT {
-    let width = (area.right / 5).clamp(130, 224);
+    let width = ((area.right - area.left) / 5).clamp(130, 224) * 3 / 2;
     let height = ((width - 2*INSET) as f32 * WORLD_HEIGHT / WORLD_WIDTH).round() as i32 + 2*INSET;
-    rect(area.right - width - 12, area.bottom - height - 12, width, height)
+    let left = area.right - width - 12;
+    let mut bottom = area.bottom - 12;
+    // Both heroes share the same four-slot HUD layout.
+    if let Some((_, _, _, slot)) = super::hud_slots(area, crate::characters::roster::Hero::One).last() {
+        if left <= slot.right { bottom = slot.top - 8; }
+    }
+    rect(left, bottom - height, width, height)
 }
 
-const INSET: i32 = 8;
+const INSET: i32 = 12;
 
 fn project(map: RECT, p: Point) -> POINT {
     let axis = |v: f32, max: f32, lo: i32, hi: i32| {
-        lo + INSET + ((v / max).clamp(0., 1.) * (hi - lo - 2 * INSET) as f32).round() as i32
+        lo + INSET + ((v / max) * (hi - lo - 2 * INSET) as f32).round() as i32
     };
     POINT { x: axis(p.x, WORLD_WIDTH, map.left, map.right),
             y: axis(p.y, WORLD_HEIGHT, map.top, map.bottom) }
@@ -42,10 +48,11 @@ fn draw_floor(dc: HDC, m: RECT, arena: crate::gameplay::map::Arena) {
         while col<COLS {
             if !arena.floor(col,row) { col+=1; continue; }
             let start=col;
-            while col<COLS && arena.floor(col,row) {col+=1;}
+            let color = arena.floor_color(col,row);
+            while col<COLS && arena.floor_color(col,row) == color {col+=1;}
             let a=project(m,Point::at(start as f32*CELL,row as f32*CELL));
             let b=project(m,Point::at(col as f32*CELL,(row+1) as f32*CELL));
-            fill(dc,&rect(a.x,a.y,b.x-a.x,b.y-a.y),rgb(161,148,118));
+            fill(dc,&rect(a.x,a.y,b.x-a.x,b.y-a.y),color);
         }
     }
 
@@ -56,7 +63,23 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn draw(dc: HDC, area: RECT, game: &Game) {
+fn draw_camera(dc: HDC, m: RECT, camera: super::scene::Camera) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let [a,b,c,d] = camera.ground_corners().map(|p| project(m, p));
+    unsafe {
+        let saved = SaveDC(dc);
+        if saved == 0 { return; }
+        IntersectClipRect(dc, m.left+INSET, m.top+INSET, m.right-INSET+1, m.bottom-INSET+1);
+        let pen = CreatePen(PS_SOLID, 3, rgb(255,255,255));
+        if pen.is_null() { RestoreDC(dc, saved); return; }
+        SelectObject(dc, pen);
+        Polyline(dc, [a,b,c,d,a].as_ptr(), 5);
+        RestoreDC(dc, saved);
+        DeleteObject(pen);
+    }
+}
+
+pub(super) fn draw(dc: HDC, area: RECT, game: &Game, camera: super::scene::Camera) {
     use windows_sys::Win32::Graphics::Gdi::{BitBlt, SRCCOPY};
     let m = bounds(area);
     let (w,h) = (m.right-m.left, m.bottom-m.top);
@@ -73,6 +96,7 @@ pub(super) fn draw(dc: HDC, area: RECT, game: &Game) {
             draw_floor(dc,m,game.arena);
         }
     });
+    draw_camera(dc, m, camera);
     // Draw actors above the objectives.
     for layer in 0..2 {
         for (i, unit) in game.units.iter().enumerate() {
@@ -106,8 +130,9 @@ mod tests {
         for width in [645, 1160, 1920] {
             let area = rect(0, 0, width, 780);
             let m = bounds(area);
+            assert_eq!(m.right-m.left, (width / 5).clamp(130, 224) * 3 / 2);
             for (_, _, _, icon) in super::super::hud_slots(area, crate::characters::roster::Hero::One) {
-                assert!(icon.right < m.left);
+                assert!(icon.right < m.left || m.bottom < icon.top);
             }
             for p in [Point::at(0., 0.), Point::at(WORLD_WIDTH * 0.6, WORLD_HEIGHT * 0.3), Point::at(WORLD_WIDTH, WORLD_HEIGHT)] {
                 let actual = world_at(area, project(m, p)).unwrap();

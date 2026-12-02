@@ -6,7 +6,7 @@ use windows_sys::Win32::{
         DwmSetWindowAttribute,
     },
     Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, COLORONCOLOR, CreateEllipticRgn, DIB_RGB_COLORS,
+        BITMAPINFO, BITMAPINFOHEADER, CreateEllipticRgn, DIB_RGB_COLORS,
         DeleteObject, ExtSelectClipRgn, HALFTONE, HDC, RGN_AND, RestoreDC, SRCCOPY, SaveDC,
         SetStretchBltMode, StretchDIBits,
     },
@@ -15,7 +15,6 @@ use windows_sys::Win32::{
 
 pub(crate) const KEY_ART: &[u8] = include_bytes!("../../assets/key-art.bmp");
 pub(crate) const CITADEL: &[u8] = include_bytes!("../../assets/citadel.bmp");
-pub(crate) const BRIDGE: &[u8] = include_bytes!("../../assets/ff-bridge.bmp");
 
 
 pub(crate) fn icon(instance: HINSTANCE) -> HICON {
@@ -59,12 +58,7 @@ pub(crate) fn frame(dc: HDC, area: RECT, line: COLORREF, interior: COLORREF) {
 
 pub(crate) fn draw(dc: HDC, bitmap: &[u8], target: RECT) {
     let (width, height) = dimensions(bitmap);
-    paint(dc, bitmap, target, box_at(0, 0, width, height), true);
-}
-
-pub(crate) fn draw_fast(dc: HDC, bitmap: &[u8], target: RECT) {
-    let (width, height) = dimensions(bitmap);
-    paint(dc, bitmap, target, box_at(0, 0, width, height), false);
+    paint(dc, bitmap, target, box_at(0, 0, width, height));
 }
 
 pub(crate) fn contain(bitmap: &[u8], target: RECT) -> RECT {
@@ -109,15 +103,15 @@ fn paint_portrait(dc: HDC, bitmap: &[u8], target: RECT, source: RECT, face: bool
                     DeleteObject(mask);
                 }
             }
-            paint(dc, bitmap, target, source, true);
+            paint(dc, bitmap, target, source);
             unsafe { RestoreDC(dc, saved) };
             return;
         }
     }
-    paint(dc, bitmap, target, source, true);
+    paint(dc, bitmap, target, source);
 }
 
-fn paint(dc: HDC, bitmap: &[u8], target: RECT, source: RECT, smooth: bool) {
+fn paint(dc: HDC, bitmap: &[u8], target: RECT, source: RECT) {
     if target.right <= target.left || target.bottom <= target.top {
         return;
     }
@@ -139,7 +133,7 @@ fn paint(dc: HDC, bitmap: &[u8], target: RECT, source: RECT, smooth: bool) {
         return;
     }
     unsafe {
-        let previous = SetStretchBltMode(dc, if smooth { HALFTONE } else { COLORONCOLOR });
+        let previous = SetStretchBltMode(dc, HALFTONE);
         StretchDIBits(
             dc,
             target.left,
@@ -197,5 +191,5 @@ pub(crate) fn dress(window: HWND) {
 pub(crate) fn ability_icon(dc: HDC, area: RECT, _hero: crate::characters::roster::Hero, column: usize, cooling: bool) {
     const ICONS: &[u8] = include_bytes!("../../assets/ability-icons.bmp");
     let row = i32::from(cooling);
-    paint(dc, ICONS, area, box_at(column as i32 * 64, row * 64, 64, 64), true);
+    paint(dc, ICONS, area, box_at(column as i32 * 64, row * 64, 64, 64));
 }

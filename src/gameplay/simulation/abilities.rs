@@ -98,7 +98,7 @@ impl Game {
 
     fn physical(&self, source: usize, base: f32, ratio: f32) -> Damage {
         Damage::Physical(
-            base + self.units[source].kind.stats().map_or(0., |stats| stats.ad) * ratio,
+            base + self.units[source].kind.stats().ad * ratio,
         )
     }
 
@@ -197,9 +197,11 @@ impl Game {
         hit: SkillHit,
         speed: f32,
         life: f32,
+        size_scale: f32,
     ) {
         let unit = self.units[source];
         self.shots.push(Shot {
+            size_scale,
             side: unit.side,
             position: unit.position + direction * 18.,
             velocity: direction * speed,
@@ -295,7 +297,7 @@ impl Game {
                     let delta = unit.position - from;
                     let projection = (delta.x * direction.x + delta.y * direction.y).clamp(0., len);
                     (unit.position.distance(from + direction * projection)
-                        <= unit.kind.radius() + 7.)
+                        <= unit.kind.radius() + 7. * shot.size_scale)
                         .then_some((i, projection))
                 })
                 .min_by(|(_, a), (_, b)| a.total_cmp(b))
@@ -373,7 +375,7 @@ impl Game {
 
     pub(super) fn defended_damage(&self, _source: usize, target: usize, damage: Damage) -> f32 {
         let Damage::Physical(raw) = damage;
-        let armor = self.units[target].kind.stats().map_or(0., |s| s.armor);
+        let armor = self.units[target].kind.stats().armor;
         raw * 100. / (100. + armor)
     }
 }

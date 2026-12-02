@@ -1,4 +1,5 @@
 use super::map::Arena;
+use super::statystyki_nexusa;
 mod abilities;
 mod effects;
 
@@ -86,41 +87,38 @@ impl Kind {
     }
 
 
-    fn stats(self) -> Option<&'static Stats> {
+    fn stats(self) -> &'static Stats {
         match self {
-            Self::Hero(hero) => Some(hero.stats()),
-            Self::Nexus => None,
+            Self::Hero(hero) => hero.stats(),
+            Self::Nexus => &statystyki_nexusa::NEXUS,
         }
     }
+
     fn radius(self) -> f32 {
         match self {
-            Self::Nexus => 44.,
-            _ => 20.,
+            Self::Nexus => statystyki_nexusa::RADIUS,
+            Self::Hero(_) => 20.,
         }
     }
+
     pub(crate) fn health(self) -> f32 {
-        match self {
-            Self::Hero(hero) => hero.stats().health,
-            Self::Nexus => 4000.,
-        }
+        self.stats().health
     }
+
     fn speed(self) -> f32 {
-        match self {
-            Self::Hero(hero) => hero.stats().speed,
-            Self::Nexus => 0.,
-        }
+        self.stats().speed
     }
+
     fn reach(self) -> f32 {
-        match self {
-            Self::Hero(hero) => hero.stats().reach,
-            Self::Nexus => 0.,
-        }
+        self.stats().reach
     }
+
     fn attack(self) -> (f32, f32) {
-        match self {
-            Self::Hero(hero) => (hero.stats().ad, 1.0),
-            Self::Nexus => (0., 1.),
-        }
+        let cooldown = match self {
+            Self::Hero(_) => 1.,
+            Self::Nexus => statystyki_nexusa::ATTACK_COOLDOWN,
+        };
+        (self.stats().ad, cooldown)
     }
 }
 
@@ -180,7 +178,7 @@ impl Unit {
     fn update(&mut self, dt: f32) {
         self.status.tick(dt);
         self.moving = false;
-        self.attack_animation = (self.attack_animation - dt / 0.35).max(0.);
+        self.attack_animation = (self.attack_animation - dt / 0.9).max(0.);
         self.cast_animation = (self.cast_animation - dt / 0.72).max(0.);
         for timer in [
             &mut self.attack,
@@ -208,6 +206,7 @@ impl Unit {
 
 #[derive(Clone)]
 pub(crate) struct Shot {
+    pub(crate) size_scale: f32,
     pub(crate) side: Side,
     pub(crate) position: Point,
     pub(crate) velocity: Point,
@@ -410,17 +409,12 @@ impl Game {
         let to = self.units[victim].position;
         self.units[source].facing = (to - from).direction();
         self.units[source].attack_animation = 1.;
-        let kind = if self.units[source].side == Side::Blue {
-            0
-        } else {
-            1
-        };
-        self.mark(
-            self.units[source].position,
-            self.units[victim].position,
-            kind,
-            0.17,
-        );
+        let attacker = &self.units[source];
+        let melee_limit = attacker.reach() + self.units[victim].kind.radius();
+        if attacker.kind.hero().is_none() || from.distance(to) > melee_limit {
+            let kind = if attacker.side == Side::Blue { 0 } else { 1 };
+            self.mark(from, to, kind, 0.17);
+        }
         self.hurt(source, victim, Damage::Physical(damage));
         self.after_basic(source, victim);
     }
